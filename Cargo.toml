@@ -1,0 +1,23 @@
+[package]
+name = "transcribe"
+version = "0.1.0"
+edition = "2024"
+description = "Transcribes recorded calls with a hosted speech-to-text service (Deepgram, OpenAI, Groq, AssemblyAI, ElevenLabs), within limits you set."
+license = "GPL-3.0-or-later"
+repository = "https://github.com/TrunkRecorder/trunk-plugin-transcribe"
+authors = ["Luke Berndt <lukekb@gmail.com>"]
+publish = false
+
+[dependencies]
+trunk-recorder-plugin = "0.23.0"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pure-Rust TLS (rustls), so the release builds cross-compile.
+ureq = "3"
+# The local date: a day's limit starts again at local midnight.
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+
+[profile.release]
+strip = true
+lto = true
