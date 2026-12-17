@@ -24,8 +24,10 @@ To run the speech recognition on your own computer instead, see **OpenAI-compati
 ## Setting it up
 
 1. In **Setup → Plugins**, choose the **Service** and paste your **API key**.
-2. On each system you want transcribed, turn on **Transcribe this system** and pick its **Talkgroups**. Every system is
-   off until you do.
+2. Under **Systems** on the same card, turn off the systems you don't want transcribed. They all start on.
+3. On a system's own card, pick its **Talkgroups**. Until you do, every talkgroup is transcribed.
+
+Then turn the plugin on. It sends at most 60 minutes of audio a day, unless you change the **Daily limit**.
 
 ## Settings
 
@@ -46,7 +48,6 @@ For each system:
 
 | Setting | |
 |---|---|
-| **Transcribe this system** | Off by default. |
 | **Talkgroups** | **Every talkgroup**, **Only some** or **All but some**: numbers, ranges (`1000-1099`) and patterns (`507*`). |
 | **This system's daily limit, minutes** | So one busy system doesn't use up the day. The limit for all systems still applies. |
 | **This system's words to expect** | Added to those for every system. |
@@ -58,6 +59,7 @@ card.
 
 The plugin counts the length of the audio it sends, and doesn't send a call that would go past a limit. That call is
 marked skipped ("daily limit reached"), and isn't transcribed later. A shorter call that still fits is sent.
+The plugin's card shows a warning, and the log a line, saying when the limit starts again.
 
 - A day starts at midnight, by the recorder's clock, and a month on the 1st.
 - The count is kept when the recorder restarts. The plugin's card shows it: "Today 12 of 60 min".

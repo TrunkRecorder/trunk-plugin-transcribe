@@ -1,10 +1,10 @@
 //! The audio sent, by day and month, and the limits on it. Kept in the plugin's
 //! data folder, so restarting doesn't start a day's limit again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -38,7 +38,7 @@ pub struct Taken {
 }
 
 /// Why a call isn't sent. (The card counts calls by these.)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Full {
     Month,
     Day,
@@ -52,6 +52,34 @@ impl Full {
             Full::Day => "daily limit reached",
             Full::System => "system's daily limit reached",
         }
+    }
+
+    /// The day it starts again, when it was reached on `today`.
+    fn until(self, today: NaiveDate) -> NaiveDate {
+        match self {
+            Full::Month => today.with_day(1).unwrap_or(today) + Months::new(1),
+            Full::Day | Full::System => today + Days::new(1),
+        }
+    }
+}
+
+/// The limits that have been reached, until the day each starts again. A short call that still fits
+/// doesn't end one: it would come and go with every call.
+#[derive(Debug, Default)]
+pub struct Reached(HashMap<(Full, u32), NaiveDate>);
+
+impl Reached {
+    /// `full` was reached (by `system`, when it's its own limit): the day it starts again, the first time.
+    pub fn add(&mut self, today: NaiveDate, full: Full, system: u32) -> Option<NaiveDate> {
+        let until = full.until(today);
+        (self.0.insert((full, system), until) != Some(until)).then_some(until)
+    }
+
+    /// Those that have started again by `today`, taken off.
+    pub fn over(&mut self, today: NaiveDate) -> Vec<(Full, u32)> {
+        let over: Vec<_> = self.0.iter().filter(|(_, until)| **until <= today).map(|(k, _)| *k).collect();
+        self.0.retain(|_, until| *until > today);
+        over
     }
 }
 
@@ -123,6 +151,10 @@ impl Usage {
         std::fs::rename(&new, &self.path)
     }
 
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
     /// "Today 12 of 60 min · this month 340 min"
     pub fn describe(&self) -> String {
         let of = |used: u64, limit: Option<u64>| match limit {
@@ -158,6 +190,18 @@ mod tests {
         assert_eq!(u.take(day(12, 15), 1, 1, None).unwrap_err(), Full::Day);
         u.take(day(12, 16), 1, 2 * MIN, None).unwrap();
         assert_eq!(u.describe(), "Today 2 of 60 min · this month 62 min");
+    }
+
+    #[test]
+    fn a_limit_reached_is_said_once_until_it_starts_again() {
+        let mut r = Reached::default();
+        assert_eq!(r.add(day(12, 16), Full::Day, 0), Some(day(12, 17)));
+        assert_eq!(r.add(day(12, 16), Full::Day, 0), None);
+        assert_eq!(r.add(day(12, 16), Full::System, 2), Some(day(12, 17)));
+        assert_eq!(r.add(day(12, 31), Full::Month, 0), NaiveDate::from_ymd_opt(2027, 1, 1));
+        assert!(r.over(day(12, 16)).is_empty());
+        assert_eq!(r.over(day(12, 17)).len(), 2);
+        assert_eq!(r.add(day(12, 17), Full::Day, 0), Some(day(12, 18)));
     }
 
     #[test]

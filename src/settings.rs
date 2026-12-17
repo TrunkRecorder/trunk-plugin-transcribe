@@ -30,7 +30,7 @@ pub struct Config {
     pub words: Vec<String>,
     /// Daily limit, minutes
     ///
-    /// All systems together, from midnight · 0: no limit
+    /// All systems together, from midnight · 0: no limit. Every system that's on is transcribed
     #[schemars(range(min = 0.0))]
     pub daily_minutes: f64,
     /// Monthly limit, minutes
@@ -81,8 +81,6 @@ pub const SYSTEM_OVERRIDES: [&str; 6] = ["provider", "apiKey", "model", "languag
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SystemConfig {
-    /// Transcribe this system
-    pub transcribe: bool,
     #[serde(flatten)]
     pub talkgroups: Talkgroups,
     /// This system's daily limit, minutes

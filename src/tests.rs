@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use trunk_recorder_plugin::testing::{self, MockServer, Output};
-use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, ProductData, SystemInfo, SystemKind};
+use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, PluginMessage, ProductData, SystemInfo, SystemKind};
 
 use super::*;
 
@@ -46,7 +46,7 @@ fn a_call_s_transcript_goes_back_to_the_recorder() {
     let (dir, s) = (testing::temp_dir("transcribe"), deepgram());
     let mut call = testing::call(&dir, "sys1", 101);
     call.call.transmission_id = "sys1-101-1234-1".into();
-    let out = run(&dir, config(&s, json!({})), json!({ "transcribe": true }), vec![call.clone()]);
+    let out = run(&dir, config(&s, json!({})), json!({}), vec![call.clone()]);
     assert_eq!(out.results(), [(call.path.clone(), Outcome::Ok, String::new(), String::new())]);
     let p = &out.products()[0];
     assert_eq!((p.transmission_id.as_str(), p.call.as_ref().unwrap().path.as_str()), ("sys1-101-1234-1", call.path.as_str()));
@@ -55,6 +55,20 @@ fn a_call_s_transcript_goes_back_to_the_recorder() {
     assert_eq!((t.segments.len(), t.segments[0].text.as_str(), t.segments[0].unit), (1, "Engine 4.", Some(1234)));
     assert_eq!(s.requests()[0].body, std::fs::read(&call.files.wav).unwrap());
     assert_eq!(out.notices()["usage"].1, "Today 0 of 60 min · this month 0 min");
+}
+
+/// A system is transcribed unless it's turned off for the plugin, when the recorder leaves it out.
+#[test]
+fn a_system_with_nothing_set_is_transcribed() {
+    let (dir, s) = (testing::temp_dir("transcribe"), deepgram());
+    let out = run(&dir, config(&s, json!({})), Value::Null, vec![testing::call(&dir, "sys1", 101)]);
+    assert_eq!((out.results()[0].1, out.products().len()), (Outcome::Ok, 1));
+
+    let mut h = testing::hello(&dir, config(&s, json!({})));
+    h.systems.clear();
+    let none = testing::run::<Transcribe>([HostMessage::Hello(h)]);
+    assert_eq!(none.exit_code, EXIT_CONFIG);
+    assert!(none.status().unwrap().1.contains("No system is transcribed"));
 }
 
 #[test]
@@ -69,7 +83,7 @@ fn only_the_calls_asked_for_are_sent() {
     let out = run(
         &dir,
         config(&s, json!({})),
-        json!({ "transcribe": true, "talkgroupMode": "only", "talkgroupAllow": ["100-105"] }),
+        json!({ "talkgroupMode": "only", "talkgroupAllow": ["100-105"] }),
         vec![call(101), short, locked, opened, other, call(200)],
     );
     assert_eq!(skipped(&out), ["encrypted", "shorter than 1 s", "system not transcribed", "talkgroup filter"]);
@@ -82,10 +96,14 @@ fn the_daily_limit_holds() {
     let (dir, s) = (testing::temp_dir("transcribe"), deepgram());
     let calls = || (101..106).map(|tg| testing::call(&dir, "sys1", tg)).collect::<Vec<_>>();
     let limit = || config(&s, json!({ "dailyMinutes": 0.1 }));
-    let out = run(&dir, limit(), json!({ "transcribe": true }), calls());
+    let out = run(&dir, limit(), json!({}), calls());
     assert_eq!((out.products().len(), skipped(&out)), (2, vec!["daily limit reached".to_string(); 3]));
-    assert!(out.notices()["usage"].1.ends_with("daily limit reached"), "{:?}", out.notices());
-    let again = run(&dir, limit(), json!({ "transcribe": true }), calls());
+    let (state, said) = &out.notices()["limit-day"];
+    assert_eq!(*state, State::Warning);
+    assert!(said.starts_with("Daily limit of 0.1 min reached: calls past it are skipped until "), "{said}");
+    let logged = out.messages.iter().filter(|m| matches!(m, PluginMessage::Log { message, .. } if message == said)).count();
+    assert_eq!(logged, 1, "{:?}", out.messages);
+    let again = run(&dir, limit(), json!({}), calls());
     assert_eq!((again.products().len(), s.requests().len()), (0, 2));
 }
 
@@ -93,15 +111,16 @@ fn the_daily_limit_holds() {
 fn a_systems_own_limit() {
     let (dir, s) = (testing::temp_dir("transcribe"), deepgram());
     let calls = (101..103).map(|tg| testing::call(&dir, "sys1", tg)).collect();
-    let out = run(&dir, config(&s, json!({ "dailyMinutes": 0 })), json!({ "transcribe": true, "systemDailyMinutes": 0.05 }), calls);
+    let out = run(&dir, config(&s, json!({ "dailyMinutes": 0 })), json!({ "systemDailyMinutes": 0.05 }), calls);
     assert_eq!((out.products().len(), skipped(&out)), (1, vec!["system's daily limit reached".to_string()]));
+    assert!(out.notices()["limit-system-1"].1.starts_with("sys1's daily limit of 0.05 min reached"), "{:?}", out.notices());
 }
 
 #[test]
 fn a_refused_key_is_said_not_retried_and_costs_nothing() {
     let dir = testing::temp_dir("transcribe");
     let s = MockServer::start(|_| (401, r#"{"err_code":"INVALID_AUTH","err_msg":"Invalid credentials."}"#.into()));
-    let out = run(&dir, config(&s, json!({})), json!({ "transcribe": true }), vec![testing::call(&dir, "sys1", 101)]);
+    let out = run(&dir, config(&s, json!({})), json!({}), vec![testing::call(&dir, "sys1", 101)]);
     assert_eq!((out.results()[0].1, out.results()[0].2.as_str()), (Outcome::Failed, "HTTP 401: Invalid credentials."));
     assert!(out.notices()["account-0"].1.contains("API key"));
     assert_eq!(s.requests().len(), 1);
@@ -113,7 +132,7 @@ fn a_refused_key_is_said_not_retried_and_costs_nothing() {
 fn nothing_said_is_done_with_no_transcript() {
     let dir = testing::temp_dir("transcribe");
     let s = MockServer::start(|_| (200, r#"{"results":{"channels":[{"alternatives":[{"transcript":"","words":[]}]}]}}"#.into()));
-    let out = run(&dir, config(&s, json!({})), json!({ "transcribe": true }), vec![testing::call(&dir, "sys1", 101)]);
+    let out = run(&dir, config(&s, json!({})), json!({}), vec![testing::call(&dir, "sys1", 101)]);
     assert_eq!((out.results()[0].1, out.products().len()), (Outcome::Ok, 0));
 }
 
@@ -129,7 +148,7 @@ fn calls_left_are_kept_for_next_time() {
         let dir = testing::temp_dir("transcribe");
         let started = Instant::now();
         let mut h = testing::hello(&dir, c);
-        h.systems[0].config = json!({ "transcribe": true });
+        h.systems[0].config = json!({});
         let stop = HostMessage::Shutdown(serde_json::from_value(json!({ "grace_s": 3.0 })).unwrap());
         let out = testing::run::<Transcribe>([HostMessage::Hello(h), HostMessage::CallConcluded(testing::call(&dir, "sys1", 5)), stop]);
         assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
@@ -146,7 +165,7 @@ fn a_system_with_a_service_of_its_own() {
     let all = config(&s, json!({ "model": "nova-2", "words": ["Plano"] }));
     let hello = |settings: Value| {
         let mut h = testing::hello(&dir, all.clone());
-        h.systems[0].config = json!({ "transcribe": true });
+        h.systems[0].config = json!({});
         let settings = {
             let mut c = all.clone();
             c.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
@@ -157,7 +176,7 @@ fn a_system_with_a_service_of_its_own() {
             id: 2,
             short_name: "sys2".into(),
             kind: SystemKind::P25,
-            config: json!({ "transcribe": true, "systemWords": ["Frisco"] }),
+            config: json!({ "systemWords": ["Frisco"] }),
             settings,
             ..Default::default()
         });
@@ -176,13 +195,12 @@ fn a_system_with_a_service_of_its_own() {
 
 #[test]
 fn settings_to_fix_are_said() {
-    let on = || json!({ "transcribe": true });
+    let on = || json!({});
     assert_eq!(refuses(json!({}), on()), "Deepgram needs an API key");
-    assert!(refuses(json!({ "apiKey": "k" }), Value::Null).contains("No system is transcribed"));
     assert!(refuses(json!({ "provider": "compatible" }), on()).contains("Server address"));
     assert!(refuses(json!({ "apiKey": "k", "server": "example.com" }), on()).contains("web address"));
     assert!(refuses(json!({ "apiKey": "k", "options": ["numerals"] }), on()).contains("name=value"));
-    assert!(refuses(json!({ "apiKey": "k" }), json!({ "transcribe": true, "talkgroupMode": "only" })).contains("sys1's talkgroups"));
+    assert!(refuses(json!({ "apiKey": "k" }), json!({ "talkgroupMode": "only" })).contains("sys1's talkgroups"));
 }
 
 #[test]

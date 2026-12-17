@@ -14,13 +14,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use chrono::NaiveDate;
 use trunk_recorder_plugin::{
     Attempt, CallQueue, ConcludedCall, Host, Manifest, Outcome, Plugin, Product, QueueOptions, Setup, State, TalkgroupFilter, Topic, Transcript, format,
 };
 
 use provider::{Account, Failure, Heard, Http, Provider, Then};
 use settings::{Config, SYSTEM_OVERRIDES, SystemConfig, limit_ms};
-use usage::{Limits, Usage};
+use usage::{Full, Limits, Reached, Usage};
 
 /// An account with a service, shared by the systems whose settings come to the same one.
 struct Service {
@@ -53,6 +54,8 @@ struct Desk {
     usage: Mutex<Usage>,
     /// What the notice about usage last said.
     usage_said: Mutex<String>,
+    /// The limits reached, each with a notice while it is.
+    reached: Mutex<Reached>,
     /// Set as the plugin stops: what's still with a service then is left for next time.
     stop_by: Mutex<Option<Instant>>,
 }
@@ -80,7 +83,7 @@ impl Desk {
     /// One try at a call.
     fn work(self: &Arc<Self>, call: &ConcludedCall) -> Attempt {
         let t = match self.wanted(call) {
-            Ok(t) => t.clone(),
+            Ok(t) => t,
             Err(why) => return Attempt::Skip(why),
         };
         let wav = match std::fs::read(&call.files.wav) {
@@ -89,21 +92,22 @@ impl Desk {
             Err(e) => return Attempt::Retry(format!("can't read the audio: {e}")),
         };
         let billed = t.service.provider.billed_ms(call.call.audio_ms().max(0) as u64);
-        let taken = self.usage.lock().unwrap().take(chrono::Local::now().date_naive(), t.id, billed, t.daily_limit);
+        let today = chrono::Local::now().date_naive();
+        let taken = self.usage.lock().unwrap().take(today, t.id, billed, t.daily_limit);
         let taken = match taken {
             Ok(taken) => taken,
             Err(full) => {
-                self.say_usage(Some(full));
+                self.say_reached(today, full, t, &call.call.short_name);
                 return Attempt::Skip(full.reason().into());
             }
         };
         // Before it's sent: a plugin that's killed has still counted it.
-        self.say_usage(None);
+        self.say_usage();
 
-        let heard = self.ask(&t, wav);
+        let heard = self.ask(t, wav);
         if heard.as_ref().is_err_and(|f| !f.charged) {
             self.usage.lock().unwrap().give_back(taken);
-            self.say_usage(None);
+            self.say_usage();
         }
         match heard {
             Ok(heard) => {
@@ -149,23 +153,55 @@ impl Desk {
         }
     }
 
-    /// Save what's been used, and say it on the card when it's changed by a minute (or a limit's reached).
-    fn say_usage(&self, full: Option<usage::Full>) {
-        let mut text = {
+    /// Save what's been used, and say it on the card when it's changed by a minute.
+    fn say_usage(&self) {
+        let text = {
             let usage = self.usage.lock().unwrap();
             if let Err(e) = usage.save() {
                 self.host.notice("usage-file", State::Warning, format!("Can't save the minutes used: a restart would forget them ({e})"));
             }
             usage.describe()
         };
-        if let Some(full) = full {
-            text = format!("{text} · {}", full.reason());
-        }
         let mut said = self.usage_said.lock().unwrap();
         if *said != text {
             self.host.notice("usage", State::Ok, text.clone());
             *said = text;
         }
+    }
+
+    /// Warn that a limit's been reached, and say when it starts again: once, on the card and in the log.
+    fn say_reached(&self, today: NaiveDate, full: Full, t: &Target, system: &str) {
+        let id = if full == Full::System { t.id } else { 0 };
+        let Some(until) = self.reached.lock().unwrap().add(today, full, id) else { return };
+        let limits = self.usage.lock().unwrap().limits();
+        let (what, limit) = match full {
+            Full::Month => ("Monthly limit".to_string(), limits.month_ms),
+            Full::Day => ("Daily limit".to_string(), limits.day_ms),
+            Full::System => (format!("{system}'s daily limit"), t.daily_limit),
+        };
+        let minutes = limit.unwrap_or(0) as f64 / 60_000.0;
+        let text = format!("{what} of {minutes} min reached: calls past it are skipped until {}, 00:00", until.format("%b %-d"));
+        self.host.notice(limit_notice(full, id), State::Warning, text.clone());
+        self.host.warn(text);
+    }
+
+    /// Take away the warnings of limits that have started again.
+    fn start_again(&self, today: NaiveDate) {
+        let over = self.reached.lock().unwrap().over(today);
+        for (full, id) in &over {
+            self.host.clear_notice(limit_notice(*full, *id));
+        }
+        if !over.is_empty() {
+            self.host.info("transcribing again: a new day's limit");
+        }
+    }
+}
+
+fn limit_notice(full: Full, system: u32) -> String {
+    match full {
+        Full::Month => "limit-month".into(),
+        Full::Day => "limit-day".into(),
+        Full::System => format!("limit-system-{system}"),
     }
 }
 
@@ -194,7 +230,8 @@ impl Plugin for Transcribe {
         let mut services: Vec<Arc<Service>> = Vec::new();
         let (mut targets, mut names) = (HashMap::new(), HashMap::new());
         for s in &setup.systems {
-            let Some(own) = s.config.as_ref().filter(|c| c.transcribe) else { continue };
+            // (One that's turned off for the plugin isn't among them; one with nothing set is transcribed whole.)
+            let own = s.config.clone().unwrap_or_default();
             let account = settings::account(config, s)?;
             let filter = own.talkgroups.filter_for(&s.short_name)?;
             let service = match services.iter().find(|x| x.account == account) {
@@ -216,7 +253,7 @@ impl Plugin for Transcribe {
             targets.insert(s.short_name.clone(), Arc::new(Target { id: s.id, service, filter, daily_limit: limit_ms(own.system_daily_minutes), words }));
         }
         if targets.is_empty() {
-            return Err("No system is transcribed: turn on \"Transcribe this system\" on a system's card in Setup".into());
+            return Err("No system is transcribed: turn one on under Systems on this plugin's card in Setup".into());
         }
         let limits = Limits { day_ms: limit_ms(config.daily_minutes), month_ms: limit_ms(config.monthly_minutes) };
         let (usage, error) = Usage::load(&setup.data_dir.join("usage.json"), limits);
@@ -231,6 +268,7 @@ impl Plugin for Transcribe {
             min_ms: (config.min_seconds * 1000.0) as i64,
             usage: Mutex::new(usage),
             usage_said: Mutex::default(),
+            reached: Mutex::default(),
             stop_by: Mutex::new(None),
         });
         let queue = start_queue(host, &setup.data_dir, config.at_once, &desk);
@@ -238,6 +276,8 @@ impl Plugin for Transcribe {
     }
 
     fn call_concluded(&mut self, call: ConcludedCall) {
+        // (On every call, wanted or not: a warning doesn't outlast its day by long.)
+        self.desk.start_again(chrono::Local::now().date_naive());
         // Those not for it are said at once, not behind the calls waiting for a service.
         match self.desk.wanted(&call) {
             Ok(_) => self.queue.push(call),
