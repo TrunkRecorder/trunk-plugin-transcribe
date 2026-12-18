@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use trunk_recorder_plugin::testing::{self, MockServer, Output};
-use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, PluginMessage, ProductData, SystemInfo, SystemKind};
+use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, Outcome, PluginMessage, ProductData, SystemInfo, SystemKind};
 
 use super::*;
 
@@ -157,11 +157,11 @@ fn calls_left_are_kept_for_next_time() {
     }
 }
 
-/// A system with a service of its own: the other's key and model aren't sent to it.
+/// A system sets its own model, language and options again; the service, its key and its server are the copy's.
 #[test]
-fn a_system_with_a_service_of_its_own() {
+fn a_system_with_a_model_of_its_own() {
     let dir = testing::temp_dir("transcribe");
-    let (s, own) = (deepgram(), MockServer::start(|_| (200, r#"{"text":"hi"}"#.into())));
+    let s = deepgram();
     let all = config(&s, json!({ "model": "nova-2", "words": ["Plano"] }));
     let hello = |settings: Value| {
         let mut h = testing::hello(&dir, all.clone());
@@ -184,13 +184,14 @@ fn a_system_with_a_service_of_its_own() {
     };
     let mut call = testing::call(&dir, "sys2", 7);
     call.call.system_id = 2;
-    let out = testing::run::<Transcribe>([hello(json!({ "provider": "groq", "apiKey": "g", "server": own.url() })), HostMessage::CallConcluded(call)]);
+    let out = testing::run::<Transcribe>([hello(json!({ "model": "nova-3-medical", "language": "es" })), HostMessage::CallConcluded(call)]);
     assert_eq!(out.results()[0].1, Outcome::Ok, "{:?}", out.messages);
-    let r = &own.requests()[0];
-    assert_eq!((r.header("authorization"), r.form_field("model").unwrap()), (Some("Bearer g"), b"whisper-large-v3-turbo".to_vec()));
-    assert_eq!(r.form_field("prompt").unwrap(), b"Plano, Frisco");
-    let no_key = testing::run::<Transcribe>([hello(json!({ "provider": "groq" }))]);
-    assert_eq!(no_key.status().unwrap().1, "sys2: Groq needs an API key");
+    let q = &s.requests()[0];
+    assert!(q.path.contains("model=nova-3-medical") && q.path.contains("language=es"), "{}", q.path);
+    // Its options are named, and the copy's service and key are the only ones.
+    let bad = testing::run::<Transcribe>([hello(json!({ "options": ["numerals"] }))]);
+    assert_eq!(bad.status().unwrap().1, "sys2: Extra options: \"numerals\" isn't name=value");
+    assert_eq!(SYSTEM_OVERRIDES, ["model", "language", "options"]);
 }
 
 #[test]

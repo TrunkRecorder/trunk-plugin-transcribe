@@ -75,8 +75,9 @@ impl Default for Config {
     }
 }
 
-/// Those a system can set again for itself (a service of its own, say).
-pub const SYSTEM_OVERRIDES: [&str; 6] = ["provider", "apiKey", "model", "language", "server", "options"];
+/// Those a system can set again for itself. The service, its key and its server are the copy's: a
+/// system that needs another service is another copy of the plugin.
+pub const SYSTEM_OVERRIDES: [&str; 3] = ["model", "language", "options"];
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -110,35 +111,33 @@ pub fn words(all: &[String], own: &[String]) -> Vec<String> {
     out
 }
 
-/// The account `s`'s calls go to, checked; an error says what to fix.
+/// The account `s`'s calls go to, checked; an error says what to fix. The service, key and server are
+/// the copy's (`all`); the model, language and options are the system's own where it sets them again.
 pub fn account(all: &Config, s: &System<Config, SystemConfig>) -> Result<Account, String> {
     let own = &s.settings;
-    let about = own.provider.about();
-    // A system with a service of its own doesn't take the other service's key, model or server.
-    let other = own.provider != all.provider;
-    let of = |mine: &str, theirs: &str| if other && mine == theirs { String::new() } else { mine.trim().to_string() };
-    let (key, model, server) = (of(&own.api_key, &all.api_key), of(&own.model, &all.model), of(&own.server, &all.server));
-    let at = if other { format!("{}: ", s.short_name) } else { String::new() };
+    let about = all.provider.about();
+    let (key, model) = (all.api_key.trim().to_string(), own.model.trim().to_string());
 
     if key.is_empty() && about.needs_key {
-        return Err(format!("{at}{} needs an API key", about.name));
+        return Err(format!("{} needs an API key", about.name));
     }
-    let server = if server.is_empty() { about.server.to_string() } else { server };
+    let server = all.server.trim();
+    let server = if server.is_empty() { about.server } else { server };
     if server.is_empty() {
-        return Err(format!("{at}Server address: where is the OpenAI-compatible server?"));
+        return Err("Server address: where is the OpenAI-compatible server?".into());
     }
     if !(server.starts_with("https://") || server.starts_with("http://")) {
-        return Err(format!("{at}Server address: a web address (https://…), not \"{server}\""));
+        return Err(format!("Server address: a web address (https://…), not \"{server}\""));
     }
+    // (Its own options are named, so the system to look at is too.)
+    let at = if own.options == all.options { String::new() } else { format!("{}: ", s.short_name) };
     let mut options = Vec::new();
-    // (Those for the other service mean nothing to this one.)
-    let inherited = other && own.options == all.options;
-    for o in own.options.iter().filter(|o| !inherited && !o.trim().is_empty()) {
+    for o in own.options.iter().filter(|o| !o.trim().is_empty()) {
         let (k, v) = o.split_once('=').filter(|(k, _)| !k.trim().is_empty()).ok_or(format!("{at}Extra options: \"{o}\" isn't name=value"))?;
         options.push((k.trim().to_string(), v.trim().to_string()));
     }
     Ok(Account {
-        service: own.provider,
+        service: all.provider,
         server: server.trim_end_matches('/').to_string(),
         key,
         model: if model.is_empty() { about.model.to_string() } else { model },
