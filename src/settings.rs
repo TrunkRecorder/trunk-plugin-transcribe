@@ -2,7 +2,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use trunk_recorder_plugin::{System, Talkgroups};
+use trunk_recorder_plugin::Talkgroups;
 
 use crate::provider::{Account, Service};
 
@@ -18,7 +18,7 @@ pub struct Config {
     pub api_key: String,
     /// Model
     ///
-    /// Empty: nova-3 (Deepgram), gpt-transcribe (OpenAI), whisper-large-v3-turbo (Groq), assemblyai-stt-3-7 (AssemblyAI), scribe_v2 (ElevenLabs)
+    /// Empty: the service's usual · nova-3 (Deepgram), gpt-transcribe (OpenAI), whisper-large-v3-turbo (Groq), assemblyai-stt-3-7 (AssemblyAI), scribe_v2 (ElevenLabs)
     pub model: String,
     /// Language
     ///
@@ -26,7 +26,7 @@ pub struct Config {
     pub language: String,
     /// Words to expect
     ///
-    /// Names and jargon: streets, towns, units. Some services charge extra for these
+    /// Streets, towns, units, jargon · some services charge extra for these
     pub words: Vec<String>,
     /// Daily limit, minutes
     ///
@@ -44,15 +44,17 @@ pub struct Config {
     #[schemars(range(min = 0.0, max = 60.0))]
     pub min_seconds: f64,
     /// Calls at once
-    #[schemars(range(min = 1, max = 20))]
+    #[schemars(range(min = 1, max = 20), extend("x-advanced" = true))]
     pub at_once: usize,
     /// Server address
     ///
-    /// Empty: the service's own · an OpenAI-compatible server's, e.g. http://192.168.1.10:8000/v1
+    /// Empty: the service's own · an OpenAI-compatible server's, like http://192.168.1.10:8000/v1
+    #[schemars(extend("x-advanced" = true))]
     pub server: String,
     /// Extra options
     ///
-    /// Passed to the service as they are, as name=value, e.g. numerals=true
+    /// Passed to the service as they are · name=value, like numerals=true
+    #[schemars(extend("x-advanced" = true))]
     pub options: Vec<String>,
 }
 
@@ -74,10 +76,6 @@ impl Default for Config {
         }
     }
 }
-
-/// Those a system can set again for itself. The service, its key and its server are the copy's: a
-/// system that needs another service is another copy of the plugin.
-pub const SYSTEM_OVERRIDES: [&str; 3] = ["model", "language", "options"];
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -111,12 +109,11 @@ pub fn words(all: &[String], own: &[String]) -> Vec<String> {
     out
 }
 
-/// The account `s`'s calls go to, checked; an error says what to fix. The service, key and server are
-/// the copy's (`all`); the model, language and options are the system's own where it sets them again.
-pub fn account(all: &Config, s: &System<Config, SystemConfig>) -> Result<Account, String> {
-    let own = &s.settings;
+/// The account the copy's calls go to, checked; an error says what to fix. Every setting of it is the
+/// copy's: a system that needs another service, model or language is another copy of the plugin.
+pub fn account(all: &Config) -> Result<Account, String> {
     let about = all.provider.about();
-    let (key, model) = (all.api_key.trim().to_string(), own.model.trim().to_string());
+    let (key, model) = (all.api_key.trim().to_string(), all.model.trim().to_string());
 
     if key.is_empty() && about.needs_key {
         return Err(format!("{} needs an API key", about.name));
@@ -129,11 +126,9 @@ pub fn account(all: &Config, s: &System<Config, SystemConfig>) -> Result<Account
     if !(server.starts_with("https://") || server.starts_with("http://")) {
         return Err(format!("Server address: a web address (https://…), not \"{server}\""));
     }
-    // (Its own options are named, so the system to look at is too.)
-    let at = if own.options == all.options { String::new() } else { format!("{}: ", s.short_name) };
     let mut options = Vec::new();
-    for o in own.options.iter().filter(|o| !o.trim().is_empty()) {
-        let (k, v) = o.split_once('=').filter(|(k, _)| !k.trim().is_empty()).ok_or(format!("{at}Extra options: \"{o}\" isn't name=value"))?;
+    for o in all.options.iter().filter(|o| !o.trim().is_empty()) {
+        let (k, v) = o.split_once('=').filter(|(k, _)| !k.trim().is_empty()).ok_or(format!("Extra options: \"{o}\" isn't name=value"))?;
         options.push((k.trim().to_string(), v.trim().to_string()));
     }
     Ok(Account {
@@ -141,7 +136,7 @@ pub fn account(all: &Config, s: &System<Config, SystemConfig>) -> Result<Account
         server: server.trim_end_matches('/').to_string(),
         key,
         model: if model.is_empty() { about.model.to_string() } else { model },
-        language: own.language.trim().to_string(),
+        language: all.language.trim().to_string(),
         options,
     })
 }

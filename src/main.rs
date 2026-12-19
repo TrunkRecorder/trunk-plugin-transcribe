@@ -20,7 +20,7 @@ use trunk_recorder_plugin::{
 };
 
 use provider::{Account, Failure, Heard, Http, Provider, Then};
-use settings::{Config, SYSTEM_OVERRIDES, SystemConfig, limit_ms};
+use settings::{Config, SystemConfig, limit_ms};
 use usage::{Full, Limits, Reached, Usage};
 
 /// An account with a service, shared by the systems whose settings come to the same one (the copy's
@@ -221,7 +221,6 @@ impl Plugin for Transcribe {
             subscribe: vec![Topic::CallConcluded],
             // What was decoded, not a smaller copy of it; every service takes it.
             audio_formats: vec![format::WAV.into()],
-            system_overrides: SYSTEM_OVERRIDES.map(String::from).to_vec(),
             ..trunk_recorder_plugin::manifest!()
         }
     }
@@ -233,7 +232,7 @@ impl Plugin for Transcribe {
         for s in &setup.systems {
             // (One that's turned off for the plugin isn't among them; one with nothing set is transcribed whole.)
             let own = s.config.clone().unwrap_or_default();
-            let account = settings::account(config, s)?;
+            let account = settings::account(config)?;
             let filter = own.talkgroups.filter_for(&s.short_name)?;
             let service = match services.iter().find(|x| x.account == account) {
                 Some(x) => x.clone(),

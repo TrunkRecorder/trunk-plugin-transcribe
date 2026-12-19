@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.1]
+
+- **No system overrides.** **Model**, **Language** and **Extra options** are the copy's alone, as the service and its
+  key already were: a system that needs another model or language is another copy of the plugin. A system's
+  **Talkgroups**, daily limit and words to expect are unchanged.
+- **Calls at once**, **Server address** and **Extra options** are marked as settings few change (`x-advanced`): Trunk
+  Recorder Pro's next release folds them under **More**. Shorter hints under **Model**, **Words to expect** and
+  **Extra options**.
+
 ## [0.2.0]
 
 - **One service for each copy of the plugin.** A system can no longer set its own **Service**, **API key** or
