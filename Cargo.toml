@@ -1,6 +1,6 @@
 [package]
 name = "transcribe"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Transcribes recorded calls with a hosted speech-to-text service (Deepgram, OpenAI, Groq, AssemblyAI, ElevenLabs), within limits you set."
 license = "GPL-3.0-or-later"

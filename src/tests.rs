@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use trunk_recorder_plugin::testing::{self, MockServer, Output};
-use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, Outcome, PluginMessage, ProductData, SystemInfo, SystemKind};
+use trunk_recorder_plugin::{EXIT_CONFIG, HostMessage, Outcome, PluginMessage, ProductData};
 
 use super::*;
 
@@ -157,41 +157,21 @@ fn calls_left_are_kept_for_next_time() {
     }
 }
 
-/// A system sets its own model, language and options again; the service, its key and its server are the copy's.
+/// Every setting is the copy's: a system sets none again (what an older config left on one is not used).
 #[test]
-fn a_system_with_a_model_of_its_own() {
+fn no_setting_is_a_systems_own() {
     let dir = testing::temp_dir("transcribe");
     let s = deepgram();
-    let all = config(&s, json!({ "model": "nova-2", "words": ["Plano"] }));
-    let hello = |settings: Value| {
-        let mut h = testing::hello(&dir, all.clone());
-        h.systems[0].config = json!({});
-        let settings = {
-            let mut c = all.clone();
-            c.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
-            c
-        };
-        h.systems.push(SystemInfo {
-            index: 1,
-            id: 2,
-            short_name: "sys2".into(),
-            kind: SystemKind::P25,
-            config: json!({ "systemWords": ["Frisco"] }),
-            settings,
-            ..Default::default()
-        });
-        HostMessage::Hello(h)
-    };
-    let mut call = testing::call(&dir, "sys2", 7);
-    call.call.system_id = 2;
-    let out = testing::run::<Transcribe>([hello(json!({ "model": "nova-3-medical", "language": "es" })), HostMessage::CallConcluded(call)]);
+    let all = config(&s, json!({ "model": "nova-2" }));
+    let mut h = testing::hello(&dir, all.clone());
+    h.systems[0].config = json!({});
+    let mut settings = all.clone();
+    settings.as_object_mut().unwrap().insert("model".into(), json!("nova-3-medical"));
+    h.systems[0].settings = settings;
+    let out = testing::run::<Transcribe>([HostMessage::Hello(h), HostMessage::CallConcluded(testing::call(&dir, "sys1", 7))]);
     assert_eq!(out.results()[0].1, Outcome::Ok, "{:?}", out.messages);
-    let q = &s.requests()[0];
-    assert!(q.path.contains("model=nova-3-medical") && q.path.contains("language=es"), "{}", q.path);
-    // Its options are named, and the copy's service and key are the only ones.
-    let bad = testing::run::<Transcribe>([hello(json!({ "options": ["numerals"] }))]);
-    assert_eq!(bad.status().unwrap().1, "sys2: Extra options: \"numerals\" isn't name=value");
-    assert_eq!(SYSTEM_OVERRIDES, ["model", "language", "options"]);
+    assert!(s.requests()[0].path.contains("model=nova-2"), "{}", s.requests()[0].path);
+    assert!(trunk_recorder_plugin::describe::<Transcribe>().system_overrides.is_empty());
 }
 
 #[test]
@@ -208,9 +188,6 @@ fn settings_to_fix_are_said() {
 fn the_keys_settings_name_are_in_the_form() {
     let m = trunk_recorder_plugin::describe::<Transcribe>();
     let form = m.config.unwrap();
-    for k in SYSTEM_OVERRIDES {
-        assert!(form["properties"][k].is_object(), "{k}");
-    }
     assert_eq!(form["properties"]["apiKey"]["x-secret"], true);
     assert_eq!(form["properties"]["provider"]["x-enum-labels"], json!(["Deepgram", "OpenAI", "Groq", "AssemblyAI", "ElevenLabs", "OpenAI-compatible server"]));
 }
