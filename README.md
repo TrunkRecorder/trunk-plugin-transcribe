@@ -52,8 +52,9 @@ For each system:
 | **This system's daily limit, minutes** | So one busy system doesn't use up the day. The limit for all systems still applies. |
 | **This system's words to expect** | Added to those for every system. |
 
-A system can also have its own service, key, model, language, server and extra options, in its shared settings on its
-card.
+A system can also have its own model, language and extra options, in its shared settings on its card. The service,
+its key and its server are one for each copy of the plugin: to use another service for some systems, add another copy
+of the plugin. Each copy keeps its own count of the minutes sent, so each has its own limits.
 
 ## Limits
 

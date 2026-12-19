@@ -16,14 +16,15 @@ use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 use trunk_recorder_plugin::{
-    Attempt, CallQueue, ConcludedCall, Host, Manifest, Outcome, Plugin, Product, QueueOptions, Setup, State, TalkgroupFilter, Topic, Transcript, format,
+    Attempt, CallQueue, ConcludedCall, Host, Manifest, Plugin, Product, QueueOptions, Report, Setup, State, TalkgroupFilter, Topic, Transcript, format,
 };
 
 use provider::{Account, Failure, Heard, Http, Provider, Then};
 use settings::{Config, SYSTEM_OVERRIDES, SystemConfig, limit_ms};
 use usage::{Full, Limits, Reached, Usage};
 
-/// An account with a service, shared by the systems whose settings come to the same one.
+/// An account with a service, shared by the systems whose settings come to the same one (the copy's
+/// service, with the model, language and options they set).
 struct Service {
     account: Account,
     /// Its name on the dashboard, and its lane in the queue.
@@ -275,13 +276,13 @@ impl Plugin for Transcribe {
         Ok(Transcribe { desk, queue })
     }
 
-    fn call_concluded(&mut self, call: ConcludedCall) {
+    fn call_concluded(&mut self, call: ConcludedCall) -> Report {
         // (On every call, wanted or not: a warning doesn't outlast its day by long.)
         self.desk.start_again(chrono::Local::now().date_naive());
         // Those not for it are said at once, not behind the calls waiting for a service.
         match self.desk.wanted(&call) {
             Ok(_) => self.queue.push(call),
-            Err(why) => self.desk.host.call_result(&call.path, Outcome::Skipped, why, ""),
+            Err(why) => Report::skipped(why),
         }
     }
 
